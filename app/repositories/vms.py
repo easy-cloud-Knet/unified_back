@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import aliased
 
 from app.db.models_web import User, VirtualMachine, VmAdminChangeRequest, VmSharedUser
@@ -30,6 +30,12 @@ class VmRepository(Repository):
     def on_core(self, core_id: str) -> list[VirtualMachine]:
         return list(self._s.scalars(select(VirtualMachine).where(VirtualMachine.core_id == core_id,
                                                                  VirtualMachine.state != VmState.DELETED.value)))
+
+    def state_counts(self, core_id: str) -> dict[str, int]:
+        rows = self._s.execute(select(VirtualMachine.state, func.count()).where(
+            VirtualMachine.core_id == core_id, VirtualMachine.state != VmState.DELETED.value)
+            .group_by(VirtualMachine.state))
+        return {state: n for state, n in rows}
 
     def audience(self, vm_id: str) -> list[str]:
         """이벤트를 받을 사용자: owner + accepted 공유자."""

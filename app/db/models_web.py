@@ -97,3 +97,13 @@ class CoreHost(WebBase):
     reserved_mem_gib: Mapped[int] = mapped_column(Integer, default=0)
     reserved_disk_gib: Mapped[int] = mapped_column(Integer, default=0)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # --- Core 수명주기 (sql/002_core_lifecycle.sql) ---
+    status: Mapped[str] = mapped_column(String(16), default="active")
+    machine_id: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    hostname: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    token_hash: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    connected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    disconnected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    decommission_requested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    decommission_requested_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    decommission_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)

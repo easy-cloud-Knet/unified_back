@@ -1,6 +1,8 @@
 """E2E용 가짜 인프라: NEW Core API + CMS + Guacamole REST 를 한 프로세스로 흉내낸다.
 
 Core는 VM 상태가 바뀌면 libvirt hook처럼 api-internal 에 이벤트를 보낸다.
+설치 마지막 단계처럼 기동 시 connect API로 백에 연결하고, 받은 Core 토큰으로 hook 을 보낸다.
+/_e2e/* 는 run_e2e.py 가 Core 장애(down)·재부팅(up)·삭제 요청을 흉내내는 데 쓴다.
 """
 from __future__ import annotations
 
@@ -14,17 +16,69 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 app = FastAPI()
 DOMAINS: dict[str, int] = {}
-EVENTS_URL = os.getenv("KWS_EVENTS_URL", "http://api-internal:8001/internal/core-events")
-TOKEN = os.getenv("CORE_EVENT_TOKEN", "")
+INTERNAL = os.getenv("INTERNAL_PUBLIC_URL", "http://api-internal:8001")
+JOIN = {"url": f"{INTERNAL}/internal/cores/connect", "token": os.getenv("CORE_JOIN_TOKEN", ""),
+        "address": os.getenv("CORE_ADDRESS", "mock-infra:9000")}
+CORE = {"token": "", "core_id": "", "events_url": f"{INTERNAL}/internal/core-events", "down": False,
+        "last_connect": None}
 _counter = {"n": 10}
+
+
+def connect_to_backend(retries: int = 120) -> dict | None:
+    """kws-core-connect.sh 와 같은 요청."""
+    body = {"machine_id": "e2e-machine", "address": JOIN["address"], "hostname": "mock-core"}
+    for _ in range(retries):
+        try:
+            r = httpx.post(JOIN["url"], json=body, headers={"X-Join-Token": JOIN["token"]}, timeout=10)
+            if r.status_code == 200:
+                data = r.json()
+                CORE.update(token=data["core_token"], core_id=data["core_id"], events_url=data["events_url"],
+                            last_connect=data)
+                return data
+        except httpx.HTTPError:
+            pass
+        time.sleep(1)
+    return None
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    threading.Thread(target=connect_to_backend, daemon=True).start()
+
+
+@app.middleware("http")
+async def _down(request: Request, call_next):
+    if CORE["down"] and not request.url.path.startswith(("/_e2e", "/New", "/guacamole")):
+        return JSONResponse({"message": "core down"}, status_code=503)
+    return await call_next(request)
+
+
+@app.post("/_e2e/down")
+def e2e_down():
+    CORE["down"] = True
+    return {"down": True}
+
+
+@app.post("/_e2e/up")
+def e2e_up():
+    CORE["down"] = False
+    return connect_to_backend(retries=10)       # 재부팅 후 kws-core-connect.service 실행
+
+
+@app.post("/_e2e/decommission")
+def e2e_decommission():
+    r = httpx.post(CORE["events_url"].replace("/core-events", "/cores/decommission"), json={"reason": "e2e"},
+                   headers={"X-Core-Token": CORE["token"]}, timeout=10)
+    return JSONResponse(r.json(), status_code=r.status_code)
 
 
 def hook(uuid: str, event: str, sub: str) -> None:
     def send():
         time.sleep(0.2)
         try:
-            httpx.post(EVENTS_URL, json={"uuid": uuid, "event": event, "sub": sub, "ts": int(time.time()),
-                                         "core_id": "core1"}, headers={"X-Core-Token": TOKEN}, timeout=2)
+            httpx.post(CORE["events_url"], json={"uuid": uuid, "event": event, "sub": sub, "ts": int(time.time()),
+                                                 "core_id": CORE["core_id"]},
+                       headers={"X-Core-Token": CORE["token"]}, timeout=2)
         except httpx.HTTPError:
             pass
     threading.Thread(target=send, daemon=True).start()

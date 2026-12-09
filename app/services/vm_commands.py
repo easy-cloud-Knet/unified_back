@@ -5,7 +5,7 @@ import logging
 from dataclasses import dataclass
 
 from app.db.models_web import VirtualMachine, VmJob
-from app.domain.enums import JobOp, JobState, PowerAction, VmState
+from app.domain.enums import CoreStatus, JobOp, JobState, PowerAction, VmState
 from app.domain.errors import ConflictError, InvalidRequestError, JobInProgressError
 from app.infra.clock import Clock
 from app.infra.ids import IdFactory
@@ -72,15 +72,19 @@ class VmCommandService:
         with self._uow() as uow:
             vm = self._policy.load(uow, vm_id, for_update=True)
             self._policy.require_member(uow, vm, user_id, "You are not allowed to control this VM")
+            self._require_core_usable(uow, vm)
             job = self._start_job(uow, vm, action.job_op, user_id)
             state = VmState(vm.state)
         self._dispatch(job)
         return JobTicket(job.id, vm_id, action.job_op, state)
 
-    def request_delete(self, user_id: str, vm_id: str) -> JobTicket:
+    def request_delete(self, user_id: str, vm_id: str, *, as_admin: bool = False) -> JobTicket:
+        """as_admin: Core 삭제 결정(관리자)으로 지우는 경우. owner·Core 상태 검사를 건너뛴다."""
         with self._uow() as uow:
             vm = self._policy.load(uow, vm_id, for_update=True)
-            self._policy.require_owner(vm, user_id, "Only the VM owner can delete it")
+            if not as_admin:
+                self._policy.require_owner(vm, user_id, "Only the VM owner can delete it")
+                self._require_core_usable(uow, vm)
             job = self._start_job(uow, vm, JobOp.DELETE, user_id, new_state=VmState.DELETING)
             audience = uow.vms.audience(vm_id)
         self._cache.invalidate(audience)
@@ -98,6 +102,15 @@ class VmCommandService:
         return new_name
 
     # ------------------------------------------------------------ 내부
+    @staticmethod
+    def _require_core_usable(uow: UnitOfWork, vm: VirtualMachine) -> None:
+        """Core가 끊겼거나 삭제 중이면 명령을 받지 않는다 (07-core-lifecycle.md 1장 표)."""
+        host = uow.cores.get(vm.core_id) if vm.core_id else None
+        if vm.state == VmState.DISCONNECTED.value or (host and host.status == CoreStatus.DISCONNECTED.value):
+            raise ConflictError("core disconnected")
+        if host and host.status == CoreStatus.DECOMMISSIONING.value:
+            raise ConflictError("core is being removed")
+
     def _start_job(self, uow: UnitOfWork, vm: VirtualMachine, op: JobOp, user_id: str,
                    new_state: VmState | None = None) -> VmJob:
         if VmState(vm.state).is_busy or uow.jobs.active_for_vm(vm.vm_id) is not None:

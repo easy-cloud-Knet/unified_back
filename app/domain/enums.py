@@ -11,10 +11,19 @@ class VmState(str, Enum):
     DELETING = "deleting"
     DELETED = "deleted"
     FAILED = "failed"
+    DISCONNECTED = "disconnected"     # Core 연결 끊김 (꺼짐 stopped 와 구분, 명령 불가)
 
     @property
     def is_busy(self) -> bool:
         return self in (VmState.CREATING, VmState.DELETING)
+
+
+class CoreStatus(str, Enum):
+    """core_hosts.status (07-core-lifecycle.md 1장)."""
+    ACTIVE = "active"
+    DISCONNECTED = "disconnected"
+    DECOMMISSIONING = "decommissioning"
+    REMOVED = "removed"
 
 
 class JobOp(str, Enum):

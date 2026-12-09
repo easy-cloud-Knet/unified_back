@@ -1,5 +1,6 @@
 # Doddle 통합 백엔드. 같은 이미지로 역할별 컨테이너를 띄운다.
-#   기본:        docker compose up -d                       (외부 MySQL·CMS·Guacamole·Core 사용, .env 필요)
+#   기본:        docker compose up -d                       (외부 MySQL·CMS·Guacamole 사용, .env 필요)
+#   Core 접속 정보: docker compose run --rm api join-info  (Core 설치 때 입력)
 #   로컬 전체:   docker compose --profile local up -d       (MySQL 포함)
 x-backend: &backend
   image: ${IMAGE:-doddle-unified-back}:${TAG:-latest}
@@ -30,16 +31,22 @@ services:
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/healthz')"]
       interval: 15s
+      start_period: 10s
 
   api-internal:
     <<: *backend
     command: ["internal"]
     ports: ["${INTERNAL_BIND_IP:-127.0.0.1}:${INTERNAL_PORT:-8001}:8001"]   # 내부망 IP에만 바인드
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8001/healthz')"]
+      interval: 15s
 
-  # Core 한 대당 워커 하나. Core를 추가하면 이 블록을 복사하고 core_id만 바꾼다.
-  worker-core-core1:
+  # Core 작업 워커. Core는 런타임에 connect API로 추가되므로 큐를 고정하지 않는다:
+  # 시작 시 DB의 Core 큐(core.<id>)를 구독하고, 새 Core가 연결되면 api-internal 이 구독을 추가한다.
+  # Core별 전용 워커가 필요하면 command: ["worker-core", "<core_id>"] 서비스를 따로 둔다.
+  worker-cores:
     <<: *backend
-    command: ["worker-core", "core1"]
+    command: ["worker-cores"]
     stop_grace_period: 700s    # 진행 중 생성(time_limit 660s)을 끝내고 종료
 
   worker-maint:

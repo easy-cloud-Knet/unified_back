@@ -1,0 +1,35 @@
+# 환경별로 어떤 환경 변수가 설정돼 있는지 확인한다 (값은 보이지 않음, var 는 값 표시).
+# Actions → Env check → Run workflow. 결과는 실행 화면의 Summary 에 표로 나온다.
+# 목록의 원천은 deploy/env.toml. production 에 Required reviewers 를 걸었다면 이 확인도 승인이 필요하다.
+name: Env check
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "확인할 환경"
+        type: choice
+        options: [all, dev, production]
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: ${{ fromJSON(inputs.environment == 'all' && '["dev","production"]' || format('["{0}"]', inputs.environment)) }}
+    runs-on: ubuntu-latest
+    environment: ${{ matrix.environment }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.32"
+      - name: Report
+        env:
+          SECRETS_JSON: ${{ toJSON(secrets) }}
+          VARS_JSON: ${{ toJSON(vars) }}
+        run: uv run --no-project --python 3.12 scripts/envctl.py report --env "${{ matrix.environment }}" --strict

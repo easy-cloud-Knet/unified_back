@@ -116,6 +116,24 @@ CREATE TABLE IF NOT EXISTS core_hosts (
   last_seen_at      DATETIME(3) NULL
 );
 
+-- ---- 002_core_lifecycle.sql ----
+ALTER TABLE virtual_machines
+  MODIFY COLUMN state ENUM('creating','running','stopped','deleting','deleted','failed','disconnected')
+    NOT NULL DEFAULT 'running';
+
+ALTER TABLE core_hosts
+  ADD COLUMN status ENUM('active','disconnected','decommissioning','removed') NOT NULL DEFAULT 'active',
+  ADD COLUMN machine_id VARCHAR(64) NULL UNIQUE,          -- Core 호스트 /etc/machine-id
+  ADD COLUMN hostname VARCHAR(255) NULL,
+  ADD COLUMN token_hash CHAR(64) NULL,                    -- Core 토큰 SHA-256
+  ADD COLUMN connected_at DATETIME(3) NULL,
+  ADD COLUMN disconnected_at DATETIME(3) NULL,
+  ADD COLUMN decommission_requested_at DATETIME(3) NULL,
+  ADD COLUMN decommission_requested_by VARCHAR(36) NULL,  -- 'core' 또는 관리자 user id
+  ADD COLUMN decommission_reason VARCHAR(255) NULL,
+  ADD INDEX idx_core_hosts_token (token_hash);
+
+
 
 -- ===========================================
 -- KWS_Control Integration Test DB Init

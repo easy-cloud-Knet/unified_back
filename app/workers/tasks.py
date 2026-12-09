@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import random
 
+from celery.signals import worker_ready
+
 from app.infra.lock import LockNotAcquired
 from app.workers.celery_app import celery_app
-from app.workers.dispatcher import TASK_POLICIES
+from app.workers.dispatcher import TASK_POLICIES, core_queue
+from app.workers.maintenance_fanout import CoreFanout
+from app.workers.queues import CORE_WORKER_PREFIX
 from app.workers.handlers.base import RetryableJobError
 from app.workers.runtime import worker_container
 
@@ -72,3 +76,29 @@ def sync_vm_states(core_id: str) -> None:
 def reap_jobs() -> None:
     c = worker_container()
     _exclusive(c, "lock:beat:reap_jobs", 90, c.reaper.reap)
+
+
+@celery_app.task(name="maint.fanout_core_sync", soft_time_limit=20, time_limit=30)
+def fanout_core_sync() -> None:
+    CoreFanout(worker_container().uow_factory, celery_app).send("maint.sync_core")
+
+
+@celery_app.task(name="maint.fanout_vm_sync", soft_time_limit=20, time_limit=30)
+def fanout_vm_sync() -> None:
+    CoreFanout(worker_container().uow_factory, celery_app).send("maint.sync_vm_states")
+
+
+@celery_app.task(name="maint.ensure_core_queues", soft_time_limit=20, time_limit=30)
+def ensure_core_queues() -> None:
+    c = worker_container()
+    c.queue_registry.ensure(CoreFanout(c.uow_factory, celery_app).core_ids())
+
+
+@worker_ready.connect
+def subscribe_core_queues(sender=None, **_) -> None:
+    """공용 Core 워커(`cores@...`)는 시작할 때 DB의 Core 큐를 모두 구독한다."""
+    hostname = getattr(sender, "hostname", "") or ""
+    if not hostname.startswith(CORE_WORKER_PREFIX):
+        return
+    for core_id in CoreFanout(worker_container().uow_factory, celery_app).core_ids():
+        sender.add_task_queue(core_queue(core_id))

@@ -7,21 +7,22 @@ from celery import Celery
 
 from app.config import Settings
 
-MAINTENANCE_QUEUE = "maintenance"
+from app.workers.maintenance_fanout import MAINTENANCE_QUEUE
 
 
 def build_celery(settings: Settings) -> Celery:
     app = Celery("doddle", broker=settings.celery_broker_url, include=["app.workers.tasks"])
-    schedule: dict = {}
-    for core_id in settings.core_endpoints:
-        schedule[f"sync-core-{core_id}"] = {
-            "task": "maint.sync_core", "schedule": timedelta(seconds=30), "args": [core_id],
-            "options": {"queue": MAINTENANCE_QUEUE, "expires": 60}}
-        schedule[f"sync-vm-states-{core_id}"] = {
-            "task": "maint.sync_vm_states", "schedule": timedelta(seconds=60), "args": [core_id],
-            "options": {"queue": MAINTENANCE_QUEUE, "expires": 60}}
-    schedule["reap-jobs"] = {"task": "maint.reap_jobs", "schedule": timedelta(seconds=60),
-                             "options": {"queue": MAINTENANCE_QUEUE, "expires": 60}}
+    # Core 목록은 DB(core_hosts)가 원천이다. beat 는 fanout 작업만 넣고, fanout 이 Core마다 작업을 나눈다.
+    def every(task: str, seconds: int) -> dict:
+        return {"task": task, "schedule": timedelta(seconds=seconds),
+                "options": {"queue": MAINTENANCE_QUEUE, "expires": 60}}
+
+    schedule = {
+        "fanout-core-sync": every("maint.fanout_core_sync", settings.core_sync_interval),  # → maint.sync_core
+        "fanout-vm-sync": every("maint.fanout_vm_sync", settings.vm_sync_interval),       # → sync_vm_states
+        "ensure-core-queues": every("maint.ensure_core_queues", 60),   # 공용 Core 워커의 큐 구독 보정
+        "reap-jobs": every("maint.reap_jobs", 60),
+    }
     app.conf.update(
         result_backend=None,
         task_ignore_result=True,

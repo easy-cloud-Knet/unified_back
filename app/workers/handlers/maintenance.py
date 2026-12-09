@@ -3,16 +3,21 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 from datetime import timedelta
 
 from app.clients.core import CoreError, CoreGatewayFactory
-from app.domain.enums import HookStatus, JobOp, JobState, LibvirtState, VmState
+from app.domain.enums import CoreStatus, HookStatus, JobOp, JobState, LibvirtState, VmState
 from app.infra.clock import Clock
 from app.infra.vm_state import VmStateStore
 from app.repositories.uow import UnitOfWorkFactory
 from app.services.allocator import ResourceAllocator, ResourceSpec
+from app.services.core_lifecycle import CapacityReader
 from app.workers.dispatcher import JobDispatcher
 from app.workers.handlers.finalizer import JobFinalizer
+
+if TYPE_CHECKING:
+    from app.services.core_lifecycle import CoreLifecycleService
 
 log = logging.getLogger(__name__)
 
@@ -25,25 +30,24 @@ class SyncReport:
 
 
 class CoreSyncService:
+    """beat 상태 확인. 3회 연속 실패하면 끊김 처리, 끊긴 Core가 다시 응답하면 재연결 판정을 lifecycle 에 맡긴다."""
     DEAD_AFTER_FAILURES = 3
 
     def __init__(self, uow_factory: UnitOfWorkFactory, core_factory: CoreGatewayFactory, states: VmStateStore,
-                 clock: Clock):
+                 clock: Clock, lifecycle: "CoreLifecycleService | None" = None):
         self._uow, self._cores, self._states, self._clock = uow_factory, core_factory, states, clock
+        self._lifecycle = lifecycle
 
     def sync_core(self, core_id: str) -> bool:
+        with self._uow() as uow:
+            host = uow.cores.get(core_id)
+            if host is None or host.status == CoreStatus.REMOVED.value:
+                return False
         core = self._cores.for_core(core_id, read_timeout=5)
         try:
-            cpu, mem, disk = (core.status_host(t) for t in (0, 1, 2))
-            totals = (int(cpu["vcpu_status"]["total"]), int(mem["total_gb"]), int(disk["total_gb"]))
+            totals = CapacityReader.read(core)
         except (CoreError, KeyError, TypeError, ValueError) as e:
-            with self._uow() as uow:
-                host = uow.cores.get_for_update(core_id)
-                if host is not None:
-                    host.fail_count += 1
-                    if host.fail_count >= self.DEAD_AFTER_FAILURES:
-                        host.is_alive = False
-                    uow.commit()
+            self._record_failure(core_id)
             log.warning("sync_core %s failed: %s", core_id, e)
             return False
         with self._uow() as uow:
@@ -51,12 +55,38 @@ class CoreSyncService:
             if host is None:
                 return False
             host.total_vcpu, host.total_mem_gib, host.total_disk_gib = totals
-            host.is_alive, host.fail_count, host.last_seen_at = True, 0, self._clock.now()
+            host.fail_count, host.last_seen_at = 0, self._clock.now()
+            if host.status == CoreStatus.ACTIVE.value:
+                host.is_alive = True
+            status = host.status
             uow.commit()
+        if status == CoreStatus.DISCONNECTED.value and self._lifecycle is not None:
+            try:
+                self._lifecycle.recover_by_heartbeat(core_id, core)
+            except CoreError as e:
+                log.warning("heartbeat recovery of %s failed: %s", core_id, e)
         return True
+
+    def _record_failure(self, core_id: str) -> None:
+        with self._uow() as uow:
+            host = uow.cores.get_for_update(core_id)
+            if host is None:
+                return
+            host.fail_count += 1
+            dead = host.fail_count >= self.DEAD_AFTER_FAILURES
+            if dead:
+                host.is_alive = False
+            disconnect = dead and host.status == CoreStatus.ACTIVE.value
+            uow.commit()
+        if disconnect and self._lifecycle is not None:
+            self._lifecycle.mark_disconnected(core_id)
 
     def sync_vm_states(self, core_id: str) -> SyncReport:
         report = SyncReport()
+        with self._uow() as uow:
+            host = uow.cores.get(core_id)
+            if host is None or host.status != CoreStatus.ACTIVE.value:
+                return report                      # 끊김·삭제 중인 Core는 보정하지 않는다
         try:
             actual = self._cores.for_core(core_id, read_timeout=10).all_uuid_status_list()
         except CoreError as e:
@@ -67,7 +97,7 @@ class CoreSyncService:
             vms = uow.vms.on_core(core_id)
             known = {vm.vm_id for vm in vms}
             for vm in sorted(vms, key=lambda v: v.vm_id):
-                if VmState(vm.state).is_busy:
+                if VmState(vm.state).is_busy or vm.state == VmState.DISCONNECTED.value:
                     continue
                 if vm.vm_id not in actual:
                     report.missing_on_core.append(vm.vm_id)

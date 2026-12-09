@@ -24,6 +24,9 @@ def make_settings(**overrides) -> Settings:
         core_event_token="hook-token",
         guac_public_url="https://doddle.kr/connect/",
         vm_default_password="Doddle1234",
+        admin_emails="admin@example.com",
+        core_join_token="join-secret",
+        internal_public_url="http://10.0.0.2:8001",
     )
     base.update(overrides)
     return Settings(_env_file=None, **base)
@@ -62,6 +65,7 @@ def container(settings, fakes) -> Container:
         dispatcher=fakes.dispatcher,
         email_sender=fakes.email,
         keygen=fakes.keygen,
+        queue_registry=fakes.queues,
         clock=fakes.clock,
     )
     return c
@@ -72,12 +76,13 @@ def seed(container):
     """기본 데이터: 사용자 3명, 인스턴스 타입·OS, Core 2대 (core1 여유 큼)."""
     hasher = container.password_hasher
     with container.web_db.session() as s:
-        for uid, name in (("u-owner", "owner"), ("u-friend", "friend"), ("u-stranger", "stranger")):
+        for uid, name in (("u-owner", "owner"), ("u-friend", "friend"), ("u-stranger", "stranger"),
+                          ("u-admin", "admin")):
             s.add(User(id=uid, username=name, email=f"{name}@example.com", password=hasher.hash("pw1234")))
         s.add(CoreHost(id="core1", idx=0, address="10.0.0.5:8080", is_alive=True, total_vcpu=16,
-                       total_mem_gib=64, total_disk_gib=500))
+                       total_mem_gib=64, total_disk_gib=500, status="active"))
         s.add(CoreHost(id="core2", idx=1, address="10.0.0.6:8080", is_alive=True, total_vcpu=8,
-                       total_mem_gib=16, total_disk_gib=100))
+                       total_mem_gib=16, total_disk_gib=100, status="active"))
         s.commit()
     with container.core_db.session() as s:
         s.add(InstanceType(id=1, typename="small", vcpu=2, ram=4, disk=20))

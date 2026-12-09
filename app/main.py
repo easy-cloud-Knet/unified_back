@@ -10,7 +10,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_
 from starlette.responses import Response
 
 from app.api.errors import install_error_handlers
-from app.api.routers import misc, users, vms
+from app.api.routers import admin, misc, users, vms
 from app.container import Container
 
 REQUEST_COUNT = Counter("http_requests_total", "Total HTTP Requests", ["method", "endpoint"])
@@ -46,6 +46,7 @@ def create_app(container: Container | None = None) -> FastAPI:
     app.include_router(users.router, prefix="/api/users", tags=["users"])
     app.include_router(vms.router, prefix="/api/vm", tags=["vm"])
     app.include_router(misc.router)
+    app.include_router(admin.router)
     return app
 
 

@@ -1,0 +1,76 @@
+# self-hosted runner 배포. dev 브랜치 → 개발 환경, main 브랜치 → 운영 환경. 수동 실행(workflow_dispatch)도 가능.
+# 환경 값은 GitHub Environment(dev / production)의 secrets / variables 에 하나씩 넣는다.
+# 어떤 값이 필요한지는 deploy/env.toml, 설정 상태는 Actions → "Env check" 로 확인한다.
+name: Deploy
+
+on:
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "배포 환경"
+        type: choice
+        options: [dev, production]
+        default: dev
+
+permissions:
+  contents: read
+
+jobs:
+  target:
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.pick.outputs.environment }}
+      env_name: ${{ steps.pick.outputs.env_name }}
+    steps:
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT: ${{ inputs.environment }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then envname="$INPUT"
+          elif [ "$BRANCH" = main ]; then envname=production
+          else envname=dev; fi
+          echo "environment=$envname" >> "$GITHUB_OUTPUT"
+          [ "$envname" = production ] && short=prod || short=dev
+          echo "env_name=$short" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: target
+    name: deploy (${{ needs.target.outputs.environment }})
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 40            # 워커 stop_grace_period(700s) 포함
+    environment: ${{ needs.target.outputs.environment }}
+    concurrency:
+      group: deploy-${{ needs.target.outputs.environment }}
+      cancel-in-progress: false    # 배포 도중 끊지 않는다
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.32"
+
+      - name: Env status (Job Summary)
+        env:
+          SECRETS_JSON: ${{ toJSON(secrets) }}
+          VARS_JSON: ${{ toJSON(vars) }}
+        run: uv run --no-project --python 3.12 scripts/envctl.py report --env "${{ needs.target.outputs.environment }}" > /dev/null
+
+      - name: Write .env (deploy/env.toml 에 있는 값만)
+        env:
+          SECRETS_JSON: ${{ toJSON(secrets) }}
+          VARS_JSON: ${{ toJSON(vars) }}
+        run: uv run --no-project --python 3.12 scripts/envctl.py render --out .env
+
+      - name: Build, test, deploy
+        env:
+          TAG: ${{ github.sha }}
+          BUILD_CA: ${{ vars.BUILD_CA_PATH }}
+        run: scripts/deploy.sh "${{ needs.target.outputs.env_name }}"
+
+      - name: Remove .env
+        if: always()
+        run: rm -f .env

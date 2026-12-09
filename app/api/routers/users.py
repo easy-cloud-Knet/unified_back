@@ -86,3 +86,9 @@ def refresh_access_token(refresh_token: str, c: ContainerDep):
 @router.post("/refresh-token")
 def refresh_refresh_token(refresh_token: str, c: ContainerDep):
     return {"refresh_token": c.auth.refresh_refresh(refresh_token), "token_type": "bearer"}
+
+
+@router.get("/me", summary="내 정보 (관리자 여부 포함)")
+def me(c: ContainerDep, user: CurrentUser):
+    profile = c.accounts.profile(user)
+    return {**profile, "is_admin": c.admins.is_admin(user)}

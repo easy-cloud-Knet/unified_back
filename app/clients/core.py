@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -102,6 +102,10 @@ class CoreGateway(ABC):
 class CoreGatewayFactory(ABC):
     @abstractmethod
     def for_core(self, core_id: str, read_timeout: float | None = None) -> CoreGateway: ...
+
+    @abstractmethod
+    def for_address(self, address: str, read_timeout: float | None = None) -> CoreGateway:
+        """아직 core_id 가 없는 Core (connect 중) 에 접근할 때."""
 
 
 # ---------------------------------------------------------------- 구현
@@ -221,14 +225,21 @@ class CoreClient(CoreGateway):
 
 
 class CoreClientFactory(CoreGatewayFactory):
-    """core_id → CoreClient. 작업마다 읽기 타임아웃이 달라 호출 측에서 지정할 수 있다."""
+    """core_id → CoreClient. 주소는 DB(core_hosts.address)에서 찾는다 (Core가 런타임에 연결되므로).
 
-    def __init__(self, endpoints: dict[str, str], connect_timeout: float = 3.0, read_timeout: float = 30.0):
-        self._endpoints = endpoints
+    작업마다 읽기 타임아웃이 달라 호출 측에서 지정할 수 있다.
+    """
+
+    def __init__(self, address_of: Callable[[str], str | None], connect_timeout: float = 3.0,
+                 read_timeout: float = 30.0):
+        self._address_of = address_of
         self._connect, self._read = connect_timeout, read_timeout
 
     def for_core(self, core_id: str, read_timeout: float | None = None) -> CoreGateway:
-        if core_id not in self._endpoints:
+        address = self._address_of(core_id)
+        if not address:
             raise KeyError(f"unknown core: {core_id}")
-        return CoreClient(self._endpoints[core_id], connect_timeout=self._connect,
-                          read_timeout=read_timeout or self._read)
+        return self.for_address(address, read_timeout)
+
+    def for_address(self, address: str, read_timeout: float | None = None) -> CoreGateway:
+        return CoreClient(address, connect_timeout=self._connect, read_timeout=read_timeout or self._read)

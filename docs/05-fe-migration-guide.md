@@ -148,6 +148,8 @@ type EventMap = {
   snapshot: EventSnapshot;
   "vm.job": VmJobEvent;
   "vm.status": VmStatusEvent;
+  "vm.state": { vm_uuid: string; state: VmState; reason: string };   // 7장
+  "core.alert": CoreAlert;                                            // 7장, 관리자만 받음
   invitation: Record<string, unknown>;
   admin_req: Record<string, unknown>;
 };
@@ -162,7 +164,7 @@ class EventBus {
     if (this.source) return;
     // 같은 출처(/api 프록시)면 쿠키가 자동으로 붙음. 다른 도메인이면 withCredentials 필요.
     this.source = new EventSource("/api/events/stream", { withCredentials: true });
-    (Object.keys({ snapshot: 1, "vm.job": 1, "vm.status": 1, invitation: 1, admin_req: 1 }) as string[])
+    (Object.keys({ snapshot: 1, "vm.job": 1, "vm.status": 1, "vm.state": 1, "core.alert": 1, invitation: 1, admin_req: 1 }) as string[])
       .forEach((name) =>
         this.source!.addEventListener(name, (e) => {
           const data = JSON.parse((e as MessageEvent).data || "{}");
@@ -235,7 +237,8 @@ export function waitForJob(jobId: string, timeoutMs = 10 * 60_000): Promise<VmJo
 
 ```ts
 // types/vm.ts 에 추가
-export type VmState = "creating" | "running" | "stopped" | "deleting" | "deleted" | "failed";
+export type VmState = "creating" | "running" | "stopped" | "deleting" | "deleted" | "failed"
+  | "disconnected";   // Core 연결 끊김 (7장)
 export type JobOp = "create" | "start" | "shutdown" | "delete";
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "compensating";
 
@@ -270,6 +273,7 @@ export const displayStatus = (state: VmState, status: CurrentStatus) => {
   if (state === "creating") return "생성중";
   if (state === "deleting") return "삭제중";
   if (state === "failed") return "오류";
+  if (state === "disconnected") return "연결 끊김";
   return currentStatusMapping(status);
 };
 ```
@@ -516,3 +520,75 @@ Vite 개발 서버에서는 `vite.config.ts`에 `/api` 프록시를 두면 nginx
 ```ts
 server: { proxy: { "/api": { target: "http://localhost:8000", changeOrigin: true } } }
 ```
+
+---
+
+## 7. Core 연결 끊김 표시와 관리자 페이지 (2026-12-05 추가)
+
+2026-12 회의 결정으로 백엔드에 Core 수명주기가 들어갔습니다 ([07-core-lifecycle.md](./07-core-lifecycle.md)). FE에서 바꿀 점은 두 가지입니다.
+
+### 7.1 사용자 화면: `disconnected` 상태
+
+Core가 꺼지면 그 Core의 VM은 **`state: "disconnected"`** 가 됩니다. "꺼짐(`stopped`)"과 다른 상태이며 사용자가 켤 수 없습니다.
+
+| 할 일 | 파일 |
+|---|---|
+| `VmState`에 `disconnected` 추가, 표시 문구 "연결 끊김" (회색 + 경고 아이콘 권장) | `types/vm.ts`, `MappingToKor.ts` |
+| `disconnected`면 시작·정지 토글, 삭제, 콘솔 버튼 비활성. 툴팁 "서버(Core) 연결이 끊겨 조작할 수 없습니다" | `VMManageModal.tsx`, `VMManage.tsx` |
+| SSE **`vm.state`** `{vm_uuid, state, reason}` 를 받으면 해당 행의 `state`를 바꾼다 (끊김, 재연결 복구, Core 삭제로 인한 `deleting`) | `services/events.ts` 구독처 |
+| 409 `core disconnected`, 409 `core is being removed` 안내 문구 | 명령 보내는 곳 |
+
+```mermaid
+sequenceDiagram
+    participant UI as VM 목록
+    participant EB as events.ts
+    participant API as api
+    participant BE as 백엔드 (beat, api-internal)
+
+    BE-->>EB: vm.state {vm_uuid, state disconnected, reason core disconnected}
+    EB-->>UI: 행 state disconnected, 버튼 비활성
+    UI->>API: PATCH /api/vm/{id}/state (사용자가 강제로 시도)
+    API-->>UI: 409 {detail core disconnected}
+    Note over BE: Core 재부팅 후 connect 재호출, VM 대조 일치
+    BE-->>EB: vm.state {state running, reason core reconnected}
+    EB-->>UI: 행 복구, 버튼 활성
+```
+
+### 7.2 관리자 페이지 (신규, 회의 3번의 "관리자용 GUI")
+
+`GET /api/users/me`의 `is_admin`이 `true`일 때만 내비게이션에 "관리자" 메뉴를 보여 줍니다. 라우트 예: `/admin/cores`.
+
+| 화면 요소 | API | 비고 |
+|---|---|---|
+| Core 표: id, hostname, 주소, 상태 배지(`active`/`disconnected`/`decommissioning`), 마지막 응답 시각, vCPU·메모리·디스크 (예약/전체), VM 수(상태별) | `GET /api/admin/cores` | 10~30초 주기 갱신 또는 `core.alert` 받으면 다시 조회 |
+| "Core 추가" 버튼 → 접속 URL·가입 토큰 복사 모달 | `GET /api/admin/cores/join-info` | Core 설치 때 입력하는 값 |
+| 행의 "삭제" 버튼 | `POST /api/admin/cores/{id}/decommission` `{reason}` | 202 후 상태 `decommissioning` |
+| 삭제 요청된 Core: "VM 처리 선택" 모달 — **VM 모두 삭제** / **마이그레이션** | `POST .../decommission/decision` `{action: "delete_vms" \| "migrate"}` | `migrate`는 지금 **501** (snapshot 미구현) → "아직 지원하지 않음" 안내. `delete_vms` 응답의 `skipped`(작업 중인 VM)가 있으면 "잠시 후 다시 실행" 안내 |
+| "삭제 취소" | `DELETE .../decommission` | 응답 `status`가 `active` 또는 `disconnected` |
+| 알림 토스트 / 벨 | SSE `core.alert` `{kind, core_id, message, vm_count?}` | `kind`: `connected`, `reconnected`, `disconnected`, `mismatch`, `replaced`, `decommission_requested`, `removed`. `decommission_requested`는 Core가 스스로 보낸 삭제 요청이므로 "VM 처리 선택" 모달로 바로 이동하는 버튼을 붙인다 |
+
+```mermaid
+sequenceDiagram
+    participant AD as 관리자 페이지
+    participant EB as events.ts
+    participant API as api
+    participant CO as Core 삭제 스크립트
+
+    CO->>API: (api-internal) POST /internal/cores/decommission
+    API-->>EB: core.alert {kind decommission_requested, core_id, vm_count}
+    EB-->>AD: 토스트 + VM 처리 선택 모달
+    AD->>API: POST /api/admin/cores/{id}/decommission/decision {action migrate}
+    API-->>AD: 501 VM migration is not supported yet
+    AD->>API: POST /api/admin/cores/{id}/decommission/decision {action delete_vms}
+    API-->>AD: 202 {deleting [...], skipped [...]}
+    API-->>EB: vm.state deleting (VM 구성원들에게), vm.job succeeded ...
+    API-->>EB: core.alert {kind removed}
+    EB-->>AD: Core 표에서 제거
+```
+
+작업 체크리스트 추가:
+
+- [ ] `VmState`에 `disconnected`, 표시·버튼 비활성, `vm.state` 구독
+- [ ] `GET /api/users/me`로 관리자 메뉴 표시
+- [ ] 관리자 Core 페이지 (목록, Core 추가 모달, 삭제 요청, VM 처리 선택, 취소, `core.alert` 토스트)
+

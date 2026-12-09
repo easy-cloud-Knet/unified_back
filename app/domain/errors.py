@@ -42,3 +42,11 @@ class JobInProgressError(ConflictError):
 
 class UpstreamError(DomainError):
     status_code = 502
+
+
+class NotSupportedError(DomainError):
+    status_code = 501
+
+
+class ServiceUnavailableError(DomainError):
+    status_code = 503

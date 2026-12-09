@@ -8,16 +8,35 @@ WEB-BE(doddle_was)와 KWS_Control을 합친 Python 백엔드입니다. FastAPI(�
 | [docs/02-architecture.md](docs/02-architecture.md) | 계층·클래스 구조 (OOP) |
 | [docs/03-test-design.md](docs/03-test-design.md) | 테스트 설계 (케이스 ID별) |
 | [docs/04-progress.md](docs/04-progress.md) | 진행 기록, 바뀐 동작, 확인 필요 사항, 실행 방법 |
+| [docs/05-fe-migration-guide.md](docs/05-fe-migration-guide.md) | FE 수정 가이드 (SSE, 202 비동기, 관리자 페이지) |
+| [docs/06-system-diagrams.md](docs/06-system-diagrams.md) | 토폴로지·상태도·시퀀스 다이어그램 |
+| [docs/07-core-lifecycle.md](docs/07-core-lifecycle.md) | Core 연결·끊김·재연결·삭제 (회의 결정 반영) |
+| [docs/08-deployment.md](docs/08-deployment.md) | GitHub Actions CI + self-hosted runner 배포, 롤백, 환경 변수(Secrets) 관리·확인 |
 
 ## 빠른 시작
 
 ```bash
 uv sync                                  # .venv 생성, dev 그룹 포함 (uv.lock 기준)
-uv run pytest                            # 116개
+uv run pytest                            # 150개
 
 cp .env.example .env                     # 값 채우기
 docker compose up -d --build             # 운영 구성
 docker compose --profile local up -d     # MySQL 포함 로컬 구성
+docker compose run --rm api join-info    # Core 설치 때 입력할 CORE_JOIN_URL / CORE_JOIN_TOKEN
+```
+
+## Core 연결 (Core 호스트에서)
+
+```bash
+# Core 설치 마지막 단계: 백의 join-info 값을 입력 → 백에 연결, /etc/kws/hook.env 생성
+sudo CORE_ADDRESS=10.5.15.10:8080 scripts/kws-core-connect.sh --install
+# 부팅 때마다 재연결 (꺼졌다 켜진 Core를 백이 VM 목록으로 확인 후 그대로 연결)
+sudo cp scripts/kws-core-connect.sh /usr/local/bin/ && sudo cp scripts/kws-core-connect.service /etc/systemd/system/
+sudo systemctl enable kws-core-connect.service
+# libvirt hook
+sudo cp scripts/kws-qemu-hook.sh /etc/libvirt/hooks/qemu
+# Core 삭제(언인스톨) 과정에서: 백에 삭제 요청 → 관리자가 VM 삭제/마이그레이션 결정
+sudo scripts/kws-core-decommission.sh "uninstall"
 ```
 
 ## 의존성 관리 (uv)
@@ -40,6 +59,7 @@ Docker 이미지는 `uv sync --frozen --no-dev`로 런타임 의존성만 설치
 |---|---|---|
 | `api` | `entrypoint.sh api` | :8000, FE용 |
 | `api-internal` | `entrypoint.sh internal` | :8001, Core hook/콜백, 내부망 바인드 |
-| `worker-core-<id>` | `entrypoint.sh worker-core <id>` | Core마다 1개, 동시성 2 |
-| `worker-maint` | `entrypoint.sh worker-maint` | sync_core / sync_vm_states / reap_jobs |
+| `worker-cores` | `entrypoint.sh worker-cores` | 등록된 모든 Core 큐(`core.<id>`)를 구독, 새 Core 연결 시 자동 추가 |
+| (선택) `worker-core-<id>` | `entrypoint.sh worker-core <id>` | 특정 Core 전용 워커 |
+| `worker-maint` | `entrypoint.sh worker-maint` | Core별 sync_core / sync_vm_states (fanout), reap_jobs, 큐 구독 보정 |
 | `beat` | `entrypoint.sh beat` | 정확히 1개 |

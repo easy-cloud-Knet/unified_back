@@ -16,6 +16,10 @@ class EmailSender(ABC):
     @abstractmethod
     def send_verification_code(self, email: str, code: str) -> None: ...
 
+    @abstractmethod
+    def send_notice(self, email: str, subject: str, body: str) -> None:
+        """관리자 알림 등 일반 텍스트 메일."""
+
 
 class SmtpEmailSender(EmailSender):
     """WEB-BE app/utils/auth.py 의 발송 로직. 실패는 로그만 남긴다 (기존 동작)."""
@@ -34,10 +38,18 @@ class SmtpEmailSender(EmailSender):
         msg["From"], msg["To"], msg["Subject"] = self._sender, email, "Verification Code"
         msg.attach(MIMEText(f"Your verification code is: {code}. It expires in 10 minutes.", "plain"))
         msg.attach(MIMEText(self._render(email, code), "html"))
+        self._send(email, msg)
+
+    def send_notice(self, email: str, subject: str, body: str) -> None:
+        msg = MIMEText(body, "plain", "utf-8")
+        msg["From"], msg["To"], msg["Subject"] = self._sender, email, subject
+        self._send(email, msg)
+
+    def _send(self, email: str, msg) -> None:
         try:
             with smtplib.SMTP(self._server, self._port, timeout=10) as smtp:
                 smtp.starttls()
                 smtp.login(self._sender, self._password)
                 smtp.sendmail(self._sender, email, msg.as_string())
         except Exception as e:  # noqa: BLE001 - 발송 실패가 API 실패가 되지 않게
-            log.warning("failed to send verification email to %s: %s", email, e)
+            log.warning("failed to send email to %s: %s", email, e)

@@ -1,6 +1,6 @@
 # 06. 통합 백엔드 시스템 다이어그램
 
-> 작성일: 2026-11-24 · 기준 코드: `unified_back` v0.1 (`app/`, `docker-compose.yml`)
+> 작성일: 2026-11-24 (2026-12-05 Core 수명주기 반영: 1.1·1.2·2.1·3.8 갱신, 2.3·3.12~3.14 추가) · 기준 코드: `unified_back` v0.1 (`app/`, `docker-compose.yml`)
 > 목적: BE·Core·CMS·FE 담당자가 같은 그림을 보고 이야기하기 위한 공유 자료입니다. 자세한 계약은 [01-api-spec.md](./01-api-spec.md), 클래스 구조는 [02-architecture.md](./02-architecture.md), FE 수정 사항은 [05-fe-migration-guide.md](./05-fe-migration-guide.md)를 봅니다.
 
 ## 목차
@@ -13,6 +13,7 @@
 2. 상태 모델
    - 2.1 VM 상태 (`virtual_machines.state`)
    - 2.2 작업 상태 (`vm_jobs.state`)
+   - 2.3 Core 상태 (`core_hosts.status`)
 3. 시퀀스 다이어그램
    - 3.1 VM 생성 (정상)
    - 3.2 VM 생성 실패와 보상
@@ -25,6 +26,9 @@
    - 3.9 로그인과 SSE 구독
    - 3.10 웹 콘솔 접속
    - 3.11 공유 초대와 관리자 이전
+   - 3.12 Core 설치와 최초 연결
+   - 3.13 Core 끊김과 재연결
+   - 3.14 Core 삭제
 4. 용어·이름 대응표
 
 ---
@@ -33,7 +37,7 @@
 
 ### 1.1 배포 토폴로지 (컨테이너·포트)
 
-같은 Docker 이미지 하나를 역할(`api`, `internal`, `worker-core <id>`, `worker-maint`, `beat`)만 바꿔 띄웁니다 (`docker/entrypoint.sh`).
+같은 Docker 이미지 하나를 역할(`api`, `internal`, `worker-cores`, `worker-maint`, `beat`)만 바꿔 띄웁니다 (`docker/entrypoint.sh`).
 
 ```mermaid
 flowchart LR
@@ -48,7 +52,7 @@ flowchart LR
     subgraph BE["백엔드 호스트 - docker compose"]
         API["api :8000 - 외부 REST + SSE"]
         INT["api-internal :8001 - 내부망 IP에만 바인드"]
-        WC1["worker-core-core1 - 큐 core.core1, 동시 2"]
+        WC1["worker-cores - 등록된 모든 core.id 큐 구독"]
         WM["worker-maint - 큐 maintenance, 동시 1"]
         BEAT["beat - 반드시 1개"]
         RD[("Redis 7 - AOF, noeviction")]
@@ -75,7 +79,7 @@ flowchart LR
     API --> MY
     API -->|"db0 상태, 캐시, pubsub"| RD
     API -->|"db1 작업 enqueue"| RD
-    RD -->|"core.core1"| WC1
+    RD -->|"core.core1, core.core2 ..."| WC1
     RD -->|"maintenance"| WM
     BEAT -->|"주기 작업 enqueue"| RD
     WC1 -->|"createVM, bootVM, forceShutDownVM, deleteVM, statusVM"| CORE
@@ -87,7 +91,8 @@ flowchart LR
     API -->|"토큰 발급 REST"| GUAC
     CORE --> LV
     LV --> HOOK
-    HOOK -->|"POST /internal/core-events, X-Core-Token"| INT
+    HOOK -->|"POST /internal/core-events, Core 토큰"| INT
+    CORE -.->|"설치·부팅 시 POST /internal/cores/connect, 가입 토큰"| INT
     CORE -->|"POST /vm/redis 콜백"| INT
     INT --> RD
     INT --> MY
@@ -97,7 +102,8 @@ flowchart LR
 |---|---|---|---|---|
 | `api` | `uvicorn app.main:app` | 8000 | 1+ | FE가 부르는 유일한 진입점. 무상태라 여러 개 가능 |
 | `api-internal` | `uvicorn app.internal_main:app` | 8001 | 1+ | Core hook·콜백 전용. 공용망에 노출하지 않음 |
-| `worker-core-<id>` | `celery worker -Q core.<id> -c 2` | - | Core당 1 | Core를 늘리면 compose 블록을 복사하고 id만 바꿈 |
+| `worker-cores` | `celery worker -n cores@%h -c 4` | - | 1+ | DB의 Core 큐를 모두 구독. Core가 connect 하면 api-internal 이 `add_consumer` 로 구독 추가, beat 가 60초마다 보정 |
+| (선택) `worker-core-<id>` | `celery worker -Q core.<id> -c 2` | - | Core당 0/1 | 특정 Core 전용 워커가 필요할 때 |
 | `worker-maint` | `celery worker -Q maintenance -c 1` | - | 1 | 주기 작업 실행 |
 | `beat` | `celery beat` | - | **정확히 1** | 2개면 주기 작업이 두 번 들어감 |
 | `redis` | `redis-server --appendonly yes` | 내부 | 1 | db0 상태·pubsub, db1 브로커 |
@@ -121,8 +127,7 @@ flowchart LR
     end
 
     subgraph WORKERS["워커"]
-        W1["worker-core-core1"]
-        W2["worker-core-core2"]
+        W1["worker-cores (cores@host)"]
         WM["worker-maint"]
     end
 
@@ -130,16 +135,18 @@ flowchart LR
     API --> Q2
     INT -->|"vm.compensate_create"| Q1
     REAP -->|"같은 task_id로 다시 넣기"| Q1
-    BEAT -->|"maint.sync_core 30초"| QM
-    BEAT -->|"maint.sync_vm_states 60초"| QM
-    BEAT -->|"maint.reap_jobs 60초"| QM
+    BEAT -->|"fanout_core_sync 30초, fanout_vm_sync 60초"| QM
+    BEAT -->|"ensure_core_queues 60초, reap_jobs 60초"| QM
+    WM -.->|"fanout: Core마다 sync_core, sync_vm_states"| QM
+    INT -.->|"connect 시 add_consumer core.id"| W1
     Q1 --> W1
-    Q2 --> W2
+    Q2 --> W1
     QM --> WM
     WM -.->|"reap_jobs 안에서"| REAP
 ```
 
 - **Core마다 큐를 분리**해서 한 Core가 느려져도 다른 Core 작업이 밀리지 않습니다.
+- Core 목록의 원천은 DB `core_hosts`입니다 (Core는 connect API로 런타임에 추가됨). 그래서 beat 스케줄에 Core를 고정하지 않고 fanout 작업이 DB의 Core마다 나눠 넣습니다.
 - 결과 백엔드는 쓰지 않습니다. 작업의 진실 원천은 **MySQL `vm_jobs`** 입니다.
 - `acks_late` + `reject_on_worker_lost`: 워커가 죽으면 메시지가 큐로 돌아옵니다. 핸들러는 `vm_jobs.checkpoint`로 이미 끝난 단계를 건너뛰므로 다시 실행돼도 안전합니다.
 
@@ -249,11 +256,18 @@ stateDiagram-v2
     failed --> deleting: DELETE 202
     deleting --> deleted: Core 삭제 확인 후 정리
     deleting --> failed: deleteVM 실패
+    running --> disconnected: Core 끊김
+    stopped --> disconnected: Core 끊김
+    disconnected --> running: 재연결, Core에서 실행 중
+    disconnected --> stopped: 재연결, Core에서 꺼짐
+    disconnected --> failed: 재연결했는데 Core에 VM 없음
+    disconnected --> deleting: Core 삭제 결정 delete_vms
     deleted --> [*]
 ```
 
 - 시작·정지 작업 중에도 `state`는 `running`/`stopped` 그대로이고 `current_job_id`만 채워집니다. `creating`, `deleting`은 "바쁨"으로 보고 새 명령을 409로 막습니다.
 - 시작 실패 콜백이 오면 `stopped`, 정지 실패 콜백이 오면 `running`으로 되돌립니다 (`CoreEventService.STATE_AFTER_FAILURE`).
+- `disconnected`는 "꺼짐(`stopped`)"과 다른 "연결 끊김"이며 시작·정지·삭제·콘솔이 409입니다 (회의 결정 2).
 
 ### 2.2 작업 상태 (`vm_jobs.state`)
 
@@ -273,6 +287,23 @@ stateDiagram-v2
 ```
 
 상태가 바뀔 때마다 `JobFinalizer`가 VM 구성원 전원에게 `vm.job` 이벤트를 한 번 발행합니다.
+
+### 2.3 Core 상태 (`core_hosts.status`)
+
+```mermaid
+stateDiagram-v2
+    [*] --> active: connect (신규)
+    active --> disconnected: 상태 확인 3회 연속 실패
+    disconnected --> active: connect 또는 heartbeat + VM 대조 일치
+    active --> decommissioning: 삭제 요청 (Core 또는 관리자)
+    disconnected --> decommissioning: 삭제 요청 (관리자)
+    decommissioning --> active: 취소 (Core 응답)
+    decommissioning --> disconnected: 취소 (Core 무응답)
+    decommissioning --> removed: delete_vms 후 마지막 VM 삭제
+    removed --> [*]
+```
+
+새 VM은 `active`이고 응답 중인 Core에만 배치합니다.
 
 ---
 
@@ -568,19 +599,32 @@ sequenceDiagram
     participant RS as Redis
     participant BR as Redis 브로커
 
-    loop 30초마다, Core별
-        BT->>WM: maint.sync_core(core_id)
+    loop 30초마다
+        BT->>WM: maint.fanout_core_sync
+        WM->>DB: removed 아닌 Core 목록
+        WM->>BR: Core마다 maint.sync_core(core_id)
+        BR->>WM: maint.sync_core(core_id)
         WM->>CO: statusHost 0, 1, 2 (CPU, 메모리, 디스크)
         alt 성공
-            WM->>DB: core_hosts total 갱신, is_alive true, fail_count 0
+            WM->>DB: core_hosts total 갱신, fail_count 0
+            opt Core가 disconnected 였음
+                Note over WM: 3.13의 재연결 판정 (heartbeat)
+            end
         else 실패
-            WM->>DB: fail_count+1, 3회 연속이면 is_alive false (예약 대상 제외)
+            WM->>DB: fail_count+1
+            opt 3회 연속이고 active
+                Note over WM: 3.13의 끊김 처리
+            end
         end
     end
-    loop 60초마다, Core별
+    loop 60초마다
+        BT->>WM: maint.ensure_core_queues
+        WM->>BR: worker-cores 에 add_consumer (빠진 Core 큐 보정)
+    end
+    loop 60초마다, Core별 (fanout_vm_sync 경유, active Core만)
         BT->>WM: maint.sync_vm_states(core_id)
         WM->>CO: allUUIDStatusList
-        WM->>DB: 그 Core의 VM 목록 (creating, deleting 은 건너뜀)
+        WM->>DB: 그 Core의 VM 목록 (creating, deleting, disconnected 는 건너뜀)
         WM->>RS: 실제 전원 상태와 다르면 status 보정
         WM->>DB: running / stopped 보정
         Note over WM: DB에만 있거나 Core에만 있는 VM은 경고 로그
@@ -695,6 +739,142 @@ sequenceDiagram
     IV->>API: POST /api/vm/{id}/admin/verify?code=...
     API->>DB: 코드 확인, owner 변경, 요청 approved
     API-->>IV: 200
+    end
+```
+
+---
+
+### 3.12 Core 설치와 최초 연결 (회의 결정 1)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant OP as 운영자
+    participant API as 백 (api 컨테이너)
+    participant SH as Core 설치 스크립트
+    participant INT as api-internal
+    participant DB as MySQL
+    participant CO as Core API
+    participant BR as Redis 브로커
+    participant WC as worker-cores
+    participant AD as 관리자 (SSE)
+
+    OP->>API: docker compose run --rm api join-info
+    API-->>OP: CORE_JOIN_URL, CORE_JOIN_TOKEN
+    OP->>SH: kws-core-connect.sh --install (URL, 토큰, CORE_ADDRESS 입력)
+    SH->>INT: POST /internal/cores/connect {machine_id, address, hostname}, X-Join-Token
+    INT->>INT: 가입 토큰 확인 (틀리면 401)
+    INT->>CO: GET /allUUIDStatusList (vms 를 안 보냈을 때)
+    CO-->>INT: VM 목록
+    INT->>DB: machine_id 로 기존 Core 조회 - 없음
+    INT->>DB: 같은 주소의 미등록 Core(CORES 이행) 조회 - 없으면 신규
+    INT->>DB: core_hosts 추가 coreN, idx, token_hash, status active
+    INT->>CO: statusHost 0,1,2 - 용량 기록
+    INT->>BR: add_consumer core.coreN (cores@ 워커에게)
+    BR-->>WC: core.coreN 구독 시작
+    INT-->>AD: core.alert connected
+    INT-->>SH: 200 {core_id, core_token, result new, events_url, callback_url}
+    SH->>SH: /etc/kws/hook.env 작성 (KWS_CORE_TOKEN, CORE_ID, KWS_EVENTS_URL)
+    Note over SH: 이후 libvirt hook 과 콜백은 이 Core 토큰으로 인증
+```
+
+### 3.13 Core 끊김과 재연결 (회의 결정 2)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant WM as worker-maint
+    participant CO as Core
+    participant DB as MySQL
+    participant RS as Redis 상태
+    participant PS as Redis pubsub
+    participant FE as 사용자 FE
+    participant AD as 관리자
+    participant INT as api-internal
+
+    loop 30초마다
+        WM->>CO: statusHost
+        CO--xWM: 응답 없음
+        WM->>DB: fail_count+1
+    end
+    Note over WM: 3회 연속 실패
+    WM->>DB: Core disconnected, running/stopped VM 전부 disconnected
+    WM->>PS: vm.state disconnected (VM 구성원)
+    PS-->>FE: VM "연결 끊김", 조작 불가
+    WM->>AD: core.alert disconnected + 메일
+
+    alt Core 재부팅 (kws-core-connect.service)
+        CO->>INT: POST /internal/cores/connect {machine_id 같음}
+        INT->>DB: machine_id 로 Core 찾음, lost = disconnected VM들
+        INT->>CO: allUUIDStatusList
+        alt lost 가 없거나 Core 보고와 겹침 (같은 Core)
+            INT->>DB: VM 복구 - Core에 있으면 running/stopped, 없으면 failed
+            INT->>RS: 전원 상태 반영
+            INT->>DB: Core active, 새 토큰
+            INT->>PS: vm.state running/stopped/failed
+            INT-->>AD: core.alert reconnected
+            INT-->>CO: 200 {result reconnected, restored, missing, unknown}
+        else 하나도 안 겹침 (다른 Core)
+            INT->>DB: 기존 Core는 disconnected 유지, machine_id 비움
+            INT->>DB: 새 Core coreM 등록
+            INT-->>AD: core.alert replaced (기존 Core 삭제 처리 필요)
+            INT-->>CO: 200 {result new, core_id coreM}
+        end
+    else 네트워크만 복구 (connect 호출 없음)
+        WM->>CO: statusHost 성공
+        WM->>CO: allUUIDStatusList
+        WM->>DB: 같은 VM 대조. 일치하면 재연결, 아니면 disconnected 유지
+        WM-->>AD: core.alert reconnected 또는 mismatch
+    end
+```
+
+### 3.14 Core 삭제 (회의 결정 3)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant CO as Core 삭제 스크립트
+    participant INT as api-internal
+    participant AD as 관리자 페이지
+    participant API as api
+    participant DB as MySQL
+    participant BR as Redis 브로커
+    participant W as worker-cores
+    participant PS as Redis pubsub
+
+    alt Core가 자동 요청
+        CO->>INT: POST /internal/cores/decommission {reason}, Core 토큰
+    else 관리자가 요청
+        AD->>API: POST /api/admin/cores/{id}/decommission
+    end
+    INT->>DB: Core decommissioning (새 VM 배치 제외)
+    INT-->>AD: core.alert decommission_requested {vm_count} + 메일 "삭제 또는 마이그레이션 선택"
+    AD->>API: POST .../decommission/decision {action}
+    alt migrate
+        API-->>AD: 501 (snapshot 미구현, 요청은 유지)
+    else delete_vms
+        loop Core의 VM마다
+            alt 진행 중 작업 없음
+                API->>DB: VM deleting, vm_jobs queued (요청자 관리자)
+                API->>BR: vm.delete
+            else 작업 중
+                Note over API: skipped 로 응답, 나중에 다시 결정
+            end
+        end
+        API->>PS: vm.state deleting (VM 구성원)
+        API-->>AD: 202 {deleting, skipped}
+        BR->>W: vm.delete
+        alt Core 응답
+            W->>W: deleteVM 후 CMS·Guacamole·Redis·core_base 정리
+        else Core 무응답 (이미 내려감)
+            W->>W: Core 호출 건너뛰고 백 쪽 자원만 정리
+        end
+        W->>DB: VM deleted
+        opt 마지막 VM
+            W->>DB: Core removed, 토큰 삭제
+            W->>BR: cancel_consumer core.id
+            W-->>AD: core.alert removed
+        end
     end
 ```
 

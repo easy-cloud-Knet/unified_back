@@ -27,7 +27,10 @@ class Settings(BaseSettings):
     refresh_token_days: int = 7
 
     # --- Core / 인프라 ---
-    cores: str = "core1=127.0.0.1:8080"          # "core1=10.0.0.5:8080,core2=10.0.0.6:8080"
+    # Core 목록의 원천은 DB(core_hosts). CORES 는 connect API 이전에 설치된 Core를 미리 등록할 때만 쓴다.
+    cores: str = ""                              # "core1=10.0.0.5:8080,core2=10.0.0.6:8080"
+    core_join_token: str = ""                    # Core 설치 시 입력하는 가입 토큰 (join-info 로 출력)
+    internal_public_url: str = "http://127.0.0.1:8001"   # Core가 접근할 api-internal 주소
     core_connect_timeout: float = 3.0
     cms_host: str = "localhost:8080"
     cms_timeout: float = 10.0
@@ -36,11 +39,16 @@ class Settings(BaseSettings):
     guac_timeout: float = 5.0
     core_event_token: str = ""                   # 빈 값이면 내부 API 토큰 검사 생략 (개발용)
     vcpu_overcommit: float = 1.0
+    core_sync_interval: int = 30                 # beat 상태 확인 주기(초). 3회 연속 실패하면 끊김
+    vm_sync_interval: int = 60
 
     # --- VM 기본 사용자 (Core cloud-init) ---
     vm_default_user: str = "doddle"
     vm_default_groups: str = "wheel"
     vm_default_password: str = "change-me"
+
+    # --- 관리자 ---
+    admin_emails: str = ""                       # 쉼표 구분. 관리자 API 권한 + Core 알림 수신
 
     # --- HTTP ---
     cors_origins: str = "https://doddle.kr,https://k-net.kr"
@@ -62,6 +70,14 @@ class Settings(BaseSettings):
                 core_id, address = f"core{i + 1}", item
             result[core_id.strip()] = address.strip()
         return result
+
+    @property
+    def admin_email_list(self) -> list[str]:
+        return [e.strip().lower() for e in self.admin_emails.split(",") if e.strip()]
+
+    @property
+    def core_join_url(self) -> str:
+        return f"{self.internal_public_url.rstrip('/')}/internal/cores/connect"
 
     @property
     def cors_origin_list(self) -> list[str]:

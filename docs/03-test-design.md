@@ -173,6 +173,10 @@
 | R-02 | beat 스케줄에 Core마다 sync_core(30s)·sync_vm_states(60s), reap_jobs(60s) | |
 | R-03 | Celery 설정 `acks_late`, `reject_on_worker_lost`, `prefetch=1`, `visibility_timeout=3600`, 결과 백엔드 없음 | |
 
+### 2.14 Core 수명주기 (`tests/unit/test_core_lifecycle.py`, `tests/api/test_core_admin.py`, `tests/unit/test_cli.py`)
+
+케이스 CL-01 ~ CL-16, R-02', R-04 는 [07-core-lifecycle.md](./07-core-lifecycle.md) 7장 표에 있습니다 (2026-12-05 추가, 24개).
+
 ## 3. 실행
 
 ```bash
@@ -190,6 +194,6 @@ docker compose -f docker-compose.yml -f docker-compose.test.yml run --rm test   
 
 ## 5. 결과 (2026-11-23)
 
-- `pytest`: **116 passed**
+- `pytest`: **116 passed** (2026-12-05 Core 수명주기 추가 후 **140 passed**)
 - `docker build --target test`: 통과
 - E2E: 15단계 모두 PASS, 종료 후 `core_hosts.reserved_*` 0, Guacamole·inst_info 행 0 확인

@@ -29,10 +29,12 @@ from app.infra.ssh_keys import RsaSshKeyGenerator, SshKeyGenerator
 from app.infra.vm_state import RedisVmStateStore, VmListCache
 from app.repositories.uow import UnitOfWorkFactory
 from app.services.accounts import AccountService, AuthService, VerificationService
+from app.services.admin import AdminDirectory, AdminNotifier
 from app.services.admin_transfer import AdminTransferService
 from app.services.allocator import ResourceAllocator
 from app.services.console import ConsoleService
 from app.services.core_events import CoreEventService
+from app.services.core_lifecycle import CoreAdminService, CoreLifecycleService, CoreTokenAuthenticator
 from app.services.event_stream import EventSnapshotProvider, EventStreamService
 from app.services.security import BcryptPasswordHasher, TokenService
 from app.services.sharing import SharingService
@@ -46,6 +48,7 @@ from app.workers.handlers.maintenance import CoreSyncService, JobReaper
 from app.workers.handlers.vm_create import VmCreateCompensator, VmCreateSaga, VmUserTemplate
 from app.workers.handlers.vm_delete import VmDeleteHandler
 from app.workers.handlers.vm_power import VmPowerHandler
+from app.workers.queues import CeleryCoreQueueRegistry, CoreQueueRegistry
 
 
 class Container:
@@ -66,6 +69,7 @@ class Container:
         dispatcher: JobDispatcher | None = None,
         email_sender: EmailSender | None = None,
         keygen: SshKeyGenerator | None = None,
+        queue_registry: CoreQueueRegistry | None = None,
         clock: Clock | None = None,
         ids: IdFactory | None = None,
     ):
@@ -74,7 +78,7 @@ class Container:
         self.redis, self._async_redis = redis, async_redis
         self.clock = clock or SystemClock()
         self.ids = ids or IdFactory()
-        self.core_factory = core_factory or CoreClientFactory(settings.core_endpoints, settings.core_connect_timeout)
+        self.core_factory = core_factory or CoreClientFactory(self._core_address, settings.core_connect_timeout)
         self.cms = cms or CmsClient(settings.cms_host, settings.cms_timeout)
         self.guac_provisioner = guac_provisioner or GuacamoleDbProvisioner(guac_db)
         self.guac_tokens = guac_tokens or GuacamoleRestClient(settings.guac_base_url, settings.guac_timeout)
@@ -83,6 +87,7 @@ class Container:
         self.email_sender = email_sender or SmtpEmailSender(settings.smtp_server, settings.smtp_port,
                                                             settings.sender_email, settings.sender_password)
         self.keygen = keygen or RsaSshKeyGenerator()
+        self._queue_registry = queue_registry
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "Container":
@@ -103,6 +108,18 @@ class Container:
             return self._dispatcher
         from app.workers.celery_app import celery_app
         return CeleryJobDispatcher(celery_app)
+
+    @cached_property
+    def queue_registry(self) -> CoreQueueRegistry:
+        if self._queue_registry is not None:
+            return self._queue_registry
+        from app.workers.celery_app import celery_app
+        return CeleryCoreQueueRegistry(celery_app)
+
+    def _core_address(self, core_id: str) -> str | None:
+        with self.uow_factory() as uow:
+            host = uow.cores.get(core_id)
+            return host.address if host else None
 
     @cached_property
     def async_redis(self):
@@ -189,6 +206,28 @@ class Container:
                                 self.clock)
 
     @cached_property
+    def admins(self) -> AdminDirectory:
+        return AdminDirectory(self.uow_factory, self.settings.admin_email_list)
+
+    @cached_property
+    def admin_notifier(self) -> AdminNotifier:
+        return AdminNotifier(self.admins, self.publisher, self.email_sender, self.clock)
+
+    @cached_property
+    def core_lifecycle(self) -> CoreLifecycleService:
+        return CoreLifecycleService(self.settings, self.uow_factory, self.core_factory, self.states, self.publisher,
+                                    self.list_cache, self.admin_notifier, self.queue_registry, self.vm_commands,
+                                    self.lock, self.clock)
+
+    @cached_property
+    def core_auth(self) -> CoreTokenAuthenticator:
+        return CoreTokenAuthenticator(self.uow_factory, self.settings.core_event_token)
+
+    @cached_property
+    def core_admin(self) -> CoreAdminService:
+        return CoreAdminService(self.settings, self.uow_factory)
+
+    @cached_property
     def event_snapshot(self) -> EventSnapshotProvider:
         return EventSnapshotProvider(self.uow_factory, self.vm_queries)
 
@@ -223,11 +262,11 @@ class Container:
 
     @cached_property
     def delete_handler(self) -> VmDeleteHandler:
-        return VmDeleteHandler(self.worker_deps, self.cms, self.guac_provisioner)
+        return VmDeleteHandler(self.worker_deps, self.cms, self.guac_provisioner, self.core_lifecycle)
 
     @cached_property
     def core_sync(self) -> CoreSyncService:
-        return CoreSyncService(self.uow_factory, self.core_factory, self.states, self.clock)
+        return CoreSyncService(self.uow_factory, self.core_factory, self.states, self.clock, self.core_lifecycle)
 
     @cached_property
     def reaper(self) -> JobReaper:
@@ -235,7 +274,10 @@ class Container:
 
     # ------------------------------------------------------------ 기동
     def register_cores(self) -> None:
-        """설정의 CORES를 core_hosts에 맞춘다 (없으면 추가, 주소 갱신). 용량은 beat가 채운다."""
+        """(선택) 설정의 CORES를 core_hosts에 맞춘다. connect API 이전에 설치된 Core용 이행 수단.
+
+        새 Core는 connect API로 등록되므로 CORES 가 비어 있으면 아무것도 하지 않는다.
+        """
         from sqlalchemy.exc import IntegrityError
         for _ in range(3):  # api·워커가 동시에 기동하면 같은 행을 넣으려다 충돌할 수 있다
             try:

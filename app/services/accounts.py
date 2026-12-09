@@ -83,6 +83,13 @@ class AccountService:
         self._uow, self._hasher, self._verification = uow_factory, hasher, verification
         self._ids, self._clock = ids, clock
 
+    def profile(self, user_id: str) -> dict:
+        with self._uow() as uow:
+            user = uow.users.get(user_id)
+            if user is None:
+                raise NotFoundError("User not found")
+            return {"id": user.id, "username": user.username, "email": user.email}
+
     def register(self, username: str, email: str, password: str) -> str:
         with self._uow() as uow:
             if uow.users.exists_username_or_email(username, email):

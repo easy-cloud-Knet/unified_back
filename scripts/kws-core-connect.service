@@ -1,0 +1,14 @@
+# /etc/systemd/system/kws-core-connect.service
+# Core가 켜질 때마다 백에 연결(재연결)한다. Core API 서비스가 뜬 뒤에 실행되도록 After= 를 맞춘다.
+[Unit]
+Description=Connect this KWS Core to the Doddle backend
+After=network-online.target kws-core.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/kws-core-connect.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

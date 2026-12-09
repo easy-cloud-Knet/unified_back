@@ -101,3 +101,8 @@ def test_bad_body(internal_client, seed):
     """I-08"""
     assert internal_client.post("/vm/redis", headers=HDR, json={"foo": 1}).status_code == 400
     assert internal_client.post("/internal/core-events", headers=HDR, json={"uuid": "x"}).status_code == 400
+
+
+def test_healthz_without_token(internal_client):
+    """배포 healthcheck 는 Core 토큰 없이 호출한다"""
+    assert internal_client.get("/healthz").status_code == 200

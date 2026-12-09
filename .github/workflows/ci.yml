@@ -1,0 +1,45 @@
+# PR·push 검증. 외부 코드(PR)가 실행되므로 self-hosted runner 가 아닌 GitHub 호스트 러너에서 돌린다.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+  workflow_dispatch: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.32"
+          enable-cache: true
+      - name: Install (uv.lock 그대로)
+        run: uv sync --frozen
+      - name: Tests
+        run: uv run pytest -q
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test image (빌드 중 pytest)
+        run: docker build --target test -t doddle-unified-back:ci-test .
+      - name: Runtime image
+        run: docker build --target runtime -t doddle-unified-back:ci .
+      - name: Compose config
+        run: |
+          cp .env.example .env
+          docker compose config -q
+          docker compose --profile local config -q

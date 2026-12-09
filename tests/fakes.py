@@ -18,6 +18,7 @@ from app.infra.email import EmailSender
 from app.infra.events import EventPublisher
 from app.infra.ssh_keys import SshKeyGenerator, SshKeyPair
 from app.workers.dispatcher import JobDispatcher
+from app.workers.queues import CoreQueueRegistry
 
 
 class FixedClock(Clock):
@@ -122,11 +123,20 @@ class FakeCore(CoreGateway):
 
 
 class FakeCoreFactory(CoreGatewayFactory):
+    """core_id 또는 주소로 FakeCore를 돌려준다. 주소로 만든 Core는 연결 후 core_id로도 같은 객체가 나온다."""
+
     def __init__(self):
         self.cores: dict[str, FakeCore] = {}
+        self.by_address: dict[str, FakeCore] = {}
 
     def for_core(self, core_id: str, read_timeout: float | None = None) -> FakeCore:
         return self.cores.setdefault(core_id, FakeCore())
+
+    def for_address(self, address: str, read_timeout: float | None = None) -> FakeCore:
+        return self.by_address.setdefault(address, FakeCore())
+
+    def bind(self, core_id: str, address: str) -> None:
+        self.cores[core_id] = self.for_address(address)
 
 
 class FakeCms(CmsGateway):
@@ -209,11 +219,28 @@ class FakeEmailSender(EmailSender):
     def __init__(self):
         self.sent: list[tuple[str, str]] = []
 
+        self.notices: list[tuple[str, str, str]] = []
+
     def send_verification_code(self, email: str, code: str) -> None:
         self.sent.append((email, code))
 
+    def send_notice(self, email: str, subject: str, body: str) -> None:
+        self.notices.append((email, subject, body))
+
     def last_code_for(self, email: str) -> str:
         return [c for e, c in self.sent if e == email][-1]
+
+
+class RecordingQueueRegistry(CoreQueueRegistry):
+    def __init__(self):
+        self.ensured: list[str] = []
+        self.dropped: list[str] = []
+
+    def ensure(self, core_ids) -> None:
+        self.ensured.extend(core_ids)
+
+    def drop(self, core_id: str) -> None:
+        self.dropped.append(core_id)
 
 
 class FakeKeyGenerator(SshKeyGenerator):
@@ -232,6 +259,7 @@ class Fakes:
     dispatcher: RecordingDispatcher = field(default_factory=RecordingDispatcher)
     email: FakeEmailSender = field(default_factory=FakeEmailSender)
     keygen: FakeKeyGenerator = field(default_factory=FakeKeyGenerator)
+    queues: RecordingQueueRegistry = field(default_factory=RecordingQueueRegistry)
     clock: FixedClock = field(default_factory=FixedClock)
 
     @property

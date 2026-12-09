@@ -28,15 +28,29 @@ def test_dispatcher_routes_to_core_queue():
     assert TASK_POLICIES["delete"].expires == 1800
 
 
-def test_beat_schedule_per_core():
-    """R-02"""
+def test_beat_schedule_is_dynamic():
+    """R-02': Core 목록은 DB가 원천이라 beat에는 Core별 항목이 없다"""
     app = build_celery(make_settings())
     sched = app.conf.beat_schedule
-    assert sched["sync-core-core1"]["schedule"] == timedelta(seconds=30)
-    assert sched["sync-core-core1"]["args"] == ["core1"]
-    assert sched["sync-core-core1"]["options"]["queue"] == "maintenance"
-    assert sched["sync-vm-states-core2"]["schedule"] == timedelta(seconds=60)
+    assert not any(k.startswith("sync-core-") for k in sched)
+    assert sched["fanout-core-sync"]["task"] == "maint.fanout_core_sync"
+    assert sched["fanout-core-sync"]["schedule"] == timedelta(seconds=30)
+    assert sched["fanout-vm-sync"]["schedule"] == timedelta(seconds=60)
+    assert sched["ensure-core-queues"]["task"] == "maint.ensure_core_queues"
     assert sched["reap-jobs"]["task"] == "maint.reap_jobs"
+    assert all(v["options"]["queue"] == "maintenance" for v in sched.values())
+
+
+def test_fanout_sends_per_core(seed):
+    """R-04"""
+    from app.workers.maintenance_fanout import CoreFanout
+    app = FakeCelery()
+    with seed.web_db.session() as s:
+        from app.db.models_web import CoreHost
+        s.get(CoreHost, "core2").status = "removed"
+        s.commit()
+    CoreFanout(seed.uow_factory, app).send("maint.sync_core")
+    assert [(n, a, o["queue"]) for n, a, o in app.sent] == [("maint.sync_core", ["core1"], "maintenance")]
 
 
 def test_reliability_settings():
@@ -55,5 +69,6 @@ def test_tasks_registered():
     from app.workers.celery_app import celery_app
     names = set(celery_app.tasks.keys())
     assert {"vm.create", "vm.start", "vm.shutdown", "vm.delete", "vm.compensate_create",
-            "maint.sync_core", "maint.sync_vm_states", "maint.reap_jobs"} <= names
+            "maint.sync_core", "maint.sync_vm_states", "maint.reap_jobs", "maint.fanout_core_sync",
+            "maint.fanout_vm_sync", "maint.ensure_core_queues"} <= names
     assert app is not None

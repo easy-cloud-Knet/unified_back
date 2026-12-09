@@ -94,7 +94,8 @@ class JobRunner(ABC):
             except PermanentJobError as e:
                 self._fail(ctx, str(e))
             else:
-                self._succeed(ctx)
+                if self._succeed(ctx):
+                    self.after_success(ctx)
         finally:
             self.d.lock.release(lock_key, token)
         return True
@@ -123,6 +124,9 @@ class JobRunner(ABC):
 
     def on_failure(self, uow: UnitOfWork, ctx: JobContext) -> VmState | None:
         return None
+
+    def after_success(self, ctx: JobContext) -> None:
+        """성공이 commit·발행된 뒤 (락 보유 중) 후속 처리."""
 
     # ------------------------------------------------------------ 공통 도우미
     def core(self, ctx: JobContext):
@@ -167,16 +171,17 @@ class JobRunner(ABC):
             job.error, job.updated_at = error[:1000], self.d.clock.now()
             uow.commit()
 
-    def _succeed(self, ctx: JobContext) -> None:
+    def _succeed(self, ctx: JobContext) -> bool:
         with self.d.uow_factory() as uow:
             job = uow.jobs.get(ctx.job_id)
             if JobState(job.state).is_terminal:   # 콜백이 먼저 실패로 확정한 경우
-                return
+                return False
             job.error = None
             vm_state = self.on_success(uow, ctx)
             event = self.d.finalizer.transition(uow, job, JobState.SUCCEEDED, vm_state=vm_state, clear_current=True)
             uow.commit()
         self.d.finalizer.announce(event)
+        return True
 
     def _fail(self, ctx: JobContext, error: str) -> None:
         log.warning("job %s (%s %s) failed: %s", ctx.job_id, ctx.op.value, ctx.vm_id, error)

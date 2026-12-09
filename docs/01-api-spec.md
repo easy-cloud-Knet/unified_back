@@ -120,9 +120,26 @@
 | `vm.job` | 워커 / 콜백 처리 | `{job_id, vm_uuid, op, state, step, error, at}` |
 | `vm.status` | api-internal | `{vm_uuid, status, ts}` |
 | `invitation` / `admin_req` | 공유 API | WEB-BE 형식 그대로 |
+| `vm.state` | Core 수명주기 (끊김·재연결·Core 삭제) | `{vm_uuid, state, reason}` — [07장](./07-core-lifecycle.md) 2장 |
+| `core.alert` | Core 수명주기 (관리자에게만) | `{kind, core_id, message, at, ...}` — [07장](./07-core-lifecycle.md) 6장 |
 | `ping` | SSE 핸들러 (30초 무메시지) | `""` |
 
-### 3.6 기타
+### 3.6 관리자 API (2026-12-05 추가)
+
+자세한 형식은 [07-core-lifecycle.md](./07-core-lifecycle.md) 5·6장. 관리자 = `ADMIN_EMAILS`에 있는 사용자, 아니면 403 `Admin only`.
+
+| 메서드 | 경로 | 설명 |
+|---|---|---|
+| GET | `/api/users/me` | `{id, username, email, is_admin}` (모든 사용자) |
+| GET | `/api/admin/cores` | Core 목록 (상태·용량·VM 수·삭제 요청) |
+| GET | `/api/admin/cores/join-info` | Core 설치용 `{join_url, join_token}` |
+| POST | `/api/admin/cores/{core_id}/decommission` | Core 삭제 요청 → 202 |
+| POST | `/api/admin/cores/{core_id}/decommission/decision` | `{action: delete_vms \| migrate}` → 202 / 501 |
+| DELETE | `/api/admin/cores/{core_id}/decommission` | 삭제 요청 취소 |
+
+VM 명령은 Core가 끊겼으면 409 `core disconnected`, 삭제 중이면 409 `core is being removed`.
+
+### 3.7 기타
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
@@ -177,6 +194,15 @@
 응답 200 `{"result": "status_updated"|"job_failed"|"ignored"}`, 400 바디 오류, 404 VM 없음(상태 통보 제외).
 
 ---
+
+### 4.3 Core 연결·삭제 (2026-12-05 추가, [07장](./07-core-lifecycle.md) 3·5장)
+
+| 메서드 | 경로 | 인증 | 설명 |
+|---|---|---|---|
+| POST | `/internal/cores/connect` | `X-Join-Token` | Core 설치 마지막·부팅 시. `{machine_id, address, hostname?, vms?}` → `{core_id, core_token, result, events_url, callback_url, restored, missing, unknown}` |
+| POST | `/internal/cores/decommission` | `X-Core-Token` (Core 발급 토큰) | Core 삭제 요청 → 202 |
+
+hook·콜백의 `X-Core-Token`은 connect 로 받은 Core별 토큰을 쓰고, 기존 공용 `CORE_EVENT_TOKEN`도 이행 기간 동안 받습니다.
 
 ## 5. Core 호출 명세 (NEW Core - Back API)
 

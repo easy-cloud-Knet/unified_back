@@ -15,6 +15,7 @@ def create_internal_app(container: Container | None = None) -> FastAPI:
     app = FastAPI(title="Doddle Internal API", version="0.1.0", docs_url=None, redoc_url=None)
     app.state.container = container
     install_error_handlers(app)
+    app.include_router(internal.join_router)
     app.include_router(internal.router)
     return app
 
