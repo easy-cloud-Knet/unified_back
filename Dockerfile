@@ -41,6 +41,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-install-project
 COPY app ./app
 COPY tests ./tests
+# tests/unit/test_env_manifest.py 가 읽는 파일들
+COPY scripts ./scripts
+COPY deploy ./deploy
+COPY docker-compose.yml .env.example ./
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh && chown -R app /app
 USER app
