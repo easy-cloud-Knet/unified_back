@@ -1,0 +1,69 @@
+# Doddle 통합 백엔드. 같은 이미지로 역할별 컨테이너를 띄운다.
+#   기본:        docker compose up -d                       (외부 MySQL·CMS·Guacamole·Core 사용, .env 필요)
+#   로컬 전체:   docker compose --profile local up -d       (MySQL 포함)
+x-backend: &backend
+  image: ${IMAGE:-doddle-unified-back}:${TAG:-latest}
+  build: { context: ., target: runtime }
+  env_file:
+    - path: .env
+      required: false
+  restart: unless-stopped
+  depends_on:
+    redis: { condition: service_healthy }
+
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec",
+              "--maxmemory-policy", "noeviction", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD}"]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    <<: *backend
+    command: ["api"]
+    ports: ["${API_PORT:-8000}:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 15s
+
+  api-internal:
+    <<: *backend
+    command: ["internal"]
+    ports: ["${INTERNAL_BIND_IP:-127.0.0.1}:${INTERNAL_PORT:-8001}:8001"]   # 내부망 IP에만 바인드
+
+  # Core 한 대당 워커 하나. Core를 추가하면 이 블록을 복사하고 core_id만 바꾼다.
+  worker-core-core1:
+    <<: *backend
+    command: ["worker-core", "core1"]
+    stop_grace_period: 700s    # 진행 중 생성(time_limit 660s)을 끝내고 종료
+
+  worker-maint:
+    <<: *backend
+    command: ["worker-maint"]
+
+  beat:                        # 반드시 1개
+    <<: *backend
+    command: ["beat"]
+
+  mysql:
+    profiles: ["local"]
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-localroot}
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./sql/000_init_local.sql:/docker-entrypoint-initdb.d/000_init_local.sql:ro
+    ports: ["${MYSQL_PORT:-3306}:3306"]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p${MYSQL_ROOT_PASSWORD:-localroot}"]
+      interval: 5s
+      retries: 20
+
+volumes:
+  redis_data:
+  mysql_data:

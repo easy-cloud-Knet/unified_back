@@ -1,0 +1,38 @@
+[project]
+name = "doddle-unified-back"
+version = "0.1.0"
+description = "Doddle 통합 백엔드 (WEB-BE + KWS_Control): FastAPI + Celery"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "bcrypt==4.0.1",
+    "celery[redis]==5.5.2",
+    "cryptography==44.0.3",
+    "email-validator==2.2.0",
+    "fastapi==0.115.12",
+    "httpx==0.28.1",
+    "passlib==1.7.4",
+    "prometheus-client==0.21.1",
+    "pydantic==2.11.4",
+    "pydantic-settings==2.9.1",
+    "pymysql==1.1.1",
+    "python-jose[cryptography]==3.4.0",
+    "python-multipart==0.0.20",
+    "python-ulid==3.0.0",
+    "redis==5.2.1",
+    "sqlalchemy==2.0.40",
+    "uvicorn[standard]==0.34.2",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[dependency-groups]
+dev = [
+    "fakeredis==2.29.0",
+    "pytest==8.3.5",
+]

@@ -1,0 +1,20 @@
+# E2E: 실제 MySQL·Redis·Celery + 가짜 Core/CMS/Guacamole
+#   docker compose -p doddle-e2e --env-file e2e/e2e.env -f docker-compose.yml -f docker-compose.e2e.yml --profile local up -d
+#   python e2e/run_e2e.py
+x-e2e: &e2e
+  env_file: e2e/e2e.env
+  depends_on:
+    redis: { condition: service_healthy }
+    mysql: { condition: service_healthy }
+
+services:
+  api: { <<: *e2e }
+  api-internal: { <<: *e2e, ports: ["127.0.0.1:8001:8001"] }
+  worker-core-core1: { <<: *e2e }
+  worker-maint: { <<: *e2e }
+  beat: { <<: *e2e }
+  mock-infra:
+    image: ${IMAGE:-doddle-unified-back}:${TAG:-latest}
+    env_file: e2e/e2e.env
+    volumes: ["./e2e:/app/e2e:ro"]
+    entrypoint: ["uvicorn", "e2e.mock_infra:app", "--host", "0.0.0.0", "--port", "9000"]

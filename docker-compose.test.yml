@@ -1,0 +1,5 @@
+# 컨테이너 안에서 테스트: docker compose -f docker-compose.test.yml run --rm test
+services:
+  test:
+    build: { context: ., target: test }
+    command: ["python", "-m", "pytest", "-q"]
