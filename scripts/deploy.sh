@@ -35,6 +35,10 @@ log "runtime image ($IMAGE:$TAG)"
 docker build --network host "${BUILD_SECRET[@]}" --target runtime -t "$IMAGE:$TAG" .
 endlog
 
+log "pull external images (redis)"
+compose pull redis          # 외부 이미지만 받는다. 자체 이미지는 아래 up 에서 --pull never 로 방금 빌드한 것만 쓴다
+endlog
+
 PREV_TAG=$(docker inspect --format '{{.Config.Image}}' "${PROJECT}-api-1" 2>/dev/null | sed 's/.*://' || true)
 echo "previous tag: ${PREV_TAG:-none}"
 
