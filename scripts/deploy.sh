@@ -27,12 +27,12 @@ log() { echo "::group::$*" 2>/dev/null || true; echo "[deploy:$ENV_NAME] $*"; }
 endlog() { echo "::endgroup::" 2>/dev/null || true; }
 
 log "test image ($IMAGE:$TAG-test)"
-docker build "${BUILD_SECRET[@]}" --target test -t "$IMAGE:$TAG-test" .
+docker build --network host "${BUILD_SECRET[@]}" --target test -t "$IMAGE:$TAG-test" .
 docker image rm "$IMAGE:$TAG-test" >/dev/null 2>&1 || true
 endlog
 
 log "runtime image ($IMAGE:$TAG)"
-docker build "${BUILD_SECRET[@]}" --target runtime -t "$IMAGE:$TAG" .
+docker build --network host "${BUILD_SECRET[@]}" --target runtime -t "$IMAGE:$TAG" .
 endlog
 
 PREV_TAG=$(docker inspect --format '{{.Config.Image}}' "${PROJECT}-api-1" 2>/dev/null | sed 's/.*://' || true)
